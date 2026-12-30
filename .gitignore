@@ -1,0 +1,5 @@
+backups/
+logs/
+__pycache__/
+*.pyc
+GEMINI.md
