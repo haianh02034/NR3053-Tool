@@ -40,9 +40,61 @@ function Get-PythonCmd {
   foreach($c in @("py","python","python3")){
     $cmd = Get-Command $c -EA SilentlyContinue
     if($cmd -and $cmd.Source -notmatch "WindowsApps\\python"){
-      try { $v = & $c --version 2>&1; if($LASTEXITCODE -eq 0 -and "$v" -match "Python 3"){ return $c } } catch {}
+      try {
+        $v = (& $c --version 2>&1) -join " "
+        if($LASTEXITCODE -eq 0 -and $v -match 'Python\s+(\d+)\.(\d+)'){
+          $maj = [int]$Matches[1]; $min = [int]$Matches[2]
+          if($maj -gt 3 -or ($maj -eq 3 -and $min -ge 10)){ return $c }
+        }
+      } catch {}
     }
-  }; return $null
+  }
+  foreach($p in @(
+    "$env:LocalAppData\Programs\Python\Python312\python.exe",
+    "$env:ProgramFiles\Python312\python.exe",
+    "$env:LocalAppData\Programs\Python\Python313\python.exe",
+    "$env:ProgramFiles\Python313\python.exe"
+  )){
+    if(Test-Path $p){ return $p }
+  }
+  return $null
+}
+function Refresh-EnvPath {
+  $m = [Environment]::GetEnvironmentVariable("Path","Machine")
+  $u = [Environment]::GetEnvironmentVariable("Path","User")
+  $env:Path = "$m;$u"
+}
+function Install-Python312 {
+  Write-Log "Chua co Python >= 3.10. Dang tu dong tai va cai dat Python 3.12..." Yellow
+  $wg = Get-Command "winget" -EA SilentlyContinue
+  if($wg){
+    Write-Log "Thu cai Python 3.12 qua winget..." Cyan
+    & winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    Refresh-EnvPath
+    $py = Get-PythonCmd
+    if($py){ Write-Log "Cai dat Python 3.12 thanh cong ($py)!" Green; return $py }
+  }
+  $arch = if([Environment]::Is64BitOperatingSystem){ "amd64" } else { "win32" }
+  $ver = "3.12.8"
+  $url = "https://www.python.org/ftp/python/$ver/python-$ver-$arch.exe"
+  $inst = Join-Path $env:TEMP "python-$ver-$arch.exe"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Write-Log "Dang tai $url..." Cyan
+    Invoke-WebRequest -Uri $url -OutFile $inst -UseBasicParsing
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $allUsers = if($isAdmin){ "1" } else { "0" }
+    Write-Log "Dang chay bo cai Python $ver (silent)..." Cyan
+    $proc = Start-Process -FilePath $inst -ArgumentList "/quiet InstallAllUsers=$allUsers PrependPath=1 Include_test=0" -Wait -PassThru
+    Remove-Item $inst -Force -EA SilentlyContinue
+    if($proc.ExitCode -ne 0){ Write-Log "Bo cai Python tra ve ma loi $($proc.ExitCode)" Red; return $null }
+    Refresh-EnvPath
+    $py = Get-PythonCmd
+    if($py){ Write-Log "Cai dat Python $ver thanh cong ($py)!" Green; return $py }
+  } catch {
+    Write-Log "Loi tai/cai Python: $_" Red
+  }
+  return $null
 }
 function Select-EthernetAdapter {
   $a = @(Get-NetAdapter -Physical -EA SilentlyContinue | Where-Object { $_.InterfaceDescription -notmatch "Wi-Fi|Wireless|Bluetooth|Virtual" })
@@ -62,7 +114,9 @@ function Wait-ForPort([string]$h,[int]$p,[int]$t=120){
   }; Write-Log "Timeout ${h}:${p}" Red; return $false
 }
 function Invoke-UnlockSSH {
-  $py = Get-PythonCmd; if(-not $py){ Write-Log "Chua cai Python 3!" Red; return $false }
+  $py = Get-PythonCmd
+  if(-not $py){ $py = Install-Python312 | Select-Object -Last 1 }
+  if(-not $py){ Write-Log "Khong the tu dong cai Python >= 3.10! Vui long cai thu cong." Red; return $false }
   $sn = Read-Host "Nhap Serial Number (S/N) duoi day NR3053"; if([string]::IsNullOrWhiteSpace($sn)){ return $false }
   $defCfg = Join-Path $env:USERPROFILE "Downloads\config.bin"
   $hint = if(Test-Path $defCfg){ "Enter = $defCfg, hoac 'auto'" } else { "Enter de thu API, hoac dan duong dan config.bin" }
